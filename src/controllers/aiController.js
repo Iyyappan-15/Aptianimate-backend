@@ -8,15 +8,18 @@ const { GoogleGenAI } = require('@google/genai');
 
 // Fast, non-deprecated model pipeline with per-model timeouts so a stalled model
 // never blocks the user for minutes.
+// Live benchmarked order: flash-lite models respond in ~1-3s, while 3.8/3.6-flash
+// frequently stall on free tier, so put flash-lite first for instant responses.
 const MODEL_PIPELINE = [
-  { model: 'gemini-3.8-flash', timeoutMs: 12000, thinkingLevel: 'low' },
-  { model: 'gemini-3.5-flash-lite', timeoutMs: 14000 },
-  { model: 'gemini-3.6-flash', timeoutMs: 12000, thinkingLevel: 'low' },
-  { model: 'gemini-3.1-flash-lite', timeoutMs: 15000 },
+  { model: 'gemini-3.5-flash-lite', timeoutMs: 12000 },
+  { model: 'gemini-3.1-flash-lite', timeoutMs: 12000 },
+  { model: 'gemini-3.8-flash', timeoutMs: 10000, thinkingLevel: 'low' },
+  { model: 'gemini-3.6-flash', timeoutMs: 10000, thinkingLevel: 'low' },
 ];
 
 /**
- * Call Gemini models in priority order with a strict AbortController timeout per model.
+ * Call Gemini models in priority order with a strict AbortController + Promise.race
+ * timeout per model so an unresponsive SDK/network call can never hang.
  */
 async function callGeminiWithFallback({ apiKey, contentsBuilder, systemInstruction, temperature, logPrefix }) {
   const ai = new GoogleGenAI({ apiKey });
@@ -24,7 +27,14 @@ async function callGeminiWithFallback({ apiKey, contentsBuilder, systemInstructi
 
   for (const { model, timeoutMs, thinkingLevel } of MODEL_PIPELINE) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timer;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`Timeout after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+
     try {
       console.log(`[${logPrefix}] Attempting with model: ${model} (timeout: ${timeoutMs}ms)`);
       const config = {
@@ -37,11 +47,14 @@ async function callGeminiWithFallback({ apiKey, contentsBuilder, systemInstructi
         config.thinkingConfig = { thinkingLevel };
       }
 
-      const response = await ai.models.generateContent({
-        model,
-        contents: contentsBuilder(model),
-        config,
-      });
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model,
+          contents: contentsBuilder(model),
+          config,
+        }),
+        timeoutPromise,
+      ]);
       clearTimeout(timer);
 
       if (response && response.text) {
