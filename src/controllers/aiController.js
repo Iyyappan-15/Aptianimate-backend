@@ -6,7 +6,58 @@
 
 const { GoogleGenAI } = require('@google/genai');
 
-const MODEL = 'gemini-3.8-flash';
+// Fast, non-deprecated model pipeline with per-model timeouts so a stalled model
+// never blocks the user for minutes.
+const MODEL_PIPELINE = [
+  { model: 'gemini-3.8-flash', timeoutMs: 12000, thinkingLevel: 'low' },
+  { model: 'gemini-3.5-flash-lite', timeoutMs: 14000 },
+  { model: 'gemini-3.6-flash', timeoutMs: 12000, thinkingLevel: 'low' },
+  { model: 'gemini-3.1-flash-lite', timeoutMs: 15000 },
+];
+
+/**
+ * Call Gemini models in priority order with a strict AbortController timeout per model.
+ */
+async function callGeminiWithFallback({ apiKey, contentsBuilder, systemInstruction, temperature, logPrefix }) {
+  const ai = new GoogleGenAI({ apiKey });
+  let lastError = null;
+
+  for (const { model, timeoutMs, thinkingLevel } of MODEL_PIPELINE) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      console.log(`[${logPrefix}] Attempting with model: ${model} (timeout: ${timeoutMs}ms)`);
+      const config = {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        temperature,
+        abortSignal: controller.signal,
+      };
+      if (thinkingLevel) {
+        config.thinkingConfig = { thinkingLevel };
+      }
+
+      const response = await ai.models.generateContent({
+        model,
+        contents: contentsBuilder(model),
+        config,
+      });
+      clearTimeout(timer);
+
+      if (response && response.text) {
+        console.log(`[${logPrefix}] Success with model: ${model}`);
+        return response;
+      }
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err;
+      const reason = controller.signal.aborted ? `Timeout after ${timeoutMs}ms` : (err.status || err.message);
+      console.warn(`[${logPrefix} WARN] Model ${model} failed: ${reason}`);
+    }
+  }
+
+  throw lastError || new Error('All models failed to return a valid response.');
+}
 
 const SYSTEM_PROMPT = `You are AptitudeAnimate's Visual Intelligence Engine v2.0.
 Your ONLY job is to return a valid JSON object. No markdown, no explanation outside the JSON.
@@ -458,7 +509,7 @@ function enforceAllPersonsInNodes(parsedResult, question) {
 
 // ── Main controller function ──────────────────────────────────────
 async function generateExplanation(req, res) {
-  const question = req.sanitizedQuestion;
+  const question = req.sanitizedQuestion || '';
   const imageBase64 = req.body.image || null; // optional — set for vision requests
   const apiKey = process.env.GEMINI_API_KEY;
 
@@ -470,29 +521,26 @@ async function generateExplanation(req, res) {
     });
   }
 
-  const ai = new GoogleGenAI({ apiKey });
-
   try {
     const isVisionRequest = !!imageBase64;
     const mode = isVisionRequest ? 'VISION (image + text)' : 'TEXT';
     console.log(`[GEMINI] Mode: ${mode} | Question: "${(question || '(image only)').substring(0, 60)}..."`);
 
     // Build the contents payload
-    // TEXT-ONLY: a plain string (existing behaviour, unchanged)
-    // VISION:    a parts array — inlineData image first, then the text prompt
-    const buildContents = (model) => {
+    const buildContents = () => {
       if (!isVisionRequest) {
         return `Solve this aptitude question visually:\n\n${question}`;
       }
-      // Strip the data-URL prefix ("data:image/jpeg;base64,") to get raw base64
-      const rawBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
+      const mimeMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
+      const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+      const rawBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
       const textPrompt = question
         ? `Extract all data from the chart/table in the image. Then solve this question step by step:\n\n${question}`
         : `Extract all data from the chart/table in the image. Identify the question being asked and solve it step by step.`;
       return [
         {
           inlineData: {
-            mimeType: 'image/jpeg',
+            mimeType,
             data: rawBase64,
           },
         },
@@ -500,43 +548,13 @@ async function generateExplanation(req, res) {
       ];
     };
 
-    const modelsToTry = [
-      'gemini-3.8-flash',
-      'gemini-3.6-flash',
-      'gemini-3.5-flash',
-      'gemini-3.1-flash-lite',
-    ];
-    let response = null;
-    let lastError = null;
-
-    for (const currentModel of modelsToTry) {
-      try {
-        console.log(`[GEMINI] Attempting with model: ${currentModel}`);
-        response = await ai.models.generateContent({
-          model: currentModel,
-          contents: buildContents(currentModel),
-          config: {
-            systemInstruction: SYSTEM_PROMPT,
-            responseMimeType: 'application/json',
-            temperature: 0.3,
-          }
-        });
-        // If we get a response, break out of the retry loop
-        if (response && response.text) {
-          console.log(`[GEMINI] Success with model: ${currentModel}`);
-          break;
-        }
-      } catch (err) {
-        lastError = err;
-        console.warn(`[GEMINI WARN] Model ${currentModel} failed: ${err.status || err.message}`);
-        // If it's a 503 (Overloaded) or 429 (Rate Limit), we continue to the next model.
-        // Otherwise, it might be a bad request (400), so we should still try the fallback just in case.
-      }
-    }
-
-    if (!response || !response.text) {
-      throw lastError || new Error('All models failed to return a valid response.');
-    }
+    const response = await callGeminiWithFallback({
+      apiKey,
+      contentsBuilder: buildContents,
+      systemInstruction: SYSTEM_PROMPT,
+      temperature: 0.3,
+      logPrefix: 'GEMINI',
+    });
 
     const rawContent = response.text;
 
@@ -716,43 +734,14 @@ async function analyzeResume(req, res) {
     });
   }
 
-  const ai = new GoogleGenAI({ apiKey });
-
   try {
-    const modelsToTry = [
-      'gemini-3.8-flash',
-      'gemini-3.6-flash',
-      'gemini-3.5-flash',
-      'gemini-3.1-flash-lite',
-    ];
-    let response = null;
-    let lastError = null;
-
-    for (const currentModel of modelsToTry) {
-      try {
-        console.log(`[GEMINI RESUME] Attempting with model: ${currentModel}`);
-        response = await ai.models.generateContent({
-          model: currentModel,
-          contents: `Analyze this resume text and provide the structured interview preparation report:\n\n${text}`,
-          config: {
-            systemInstruction: RESUME_SYSTEM_PROMPT,
-            responseMimeType: 'application/json',
-            temperature: 0.2,
-          }
-        });
-        if (response && response.text) {
-          console.log(`[GEMINI RESUME] Success with model: ${currentModel}`);
-          break;
-        }
-      } catch (err) {
-        lastError = err;
-        console.warn(`[GEMINI RESUME WARN] Model ${currentModel} failed: ${err.status || err.message}`);
-      }
-    }
-
-    if (!response || !response.text) {
-      throw lastError || new Error('All models failed to return a valid response.');
-    }
+    const response = await callGeminiWithFallback({
+      apiKey,
+      contentsBuilder: () => `Analyze this resume text and provide the structured interview preparation report:\n\n${text}`,
+      systemInstruction: RESUME_SYSTEM_PROMPT,
+      temperature: 0.2,
+      logPrefix: 'GEMINI RESUME',
+    });
 
     const rawContent = response.text;
     const cleanedContent = rawContent

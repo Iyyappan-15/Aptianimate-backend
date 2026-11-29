@@ -30,13 +30,13 @@ const globalLimiter = rateLimit({
   skip: (req) => req.path === '/health'
 });
 
-// ── 2. AI endpoint limiter (strict) ─────────────────────────────
+// ── 2. AI endpoint limiter (balanced for active practice) ──────
 const aiLimiter = rateLimit({
   windowMs: 10 * 60 * 1000, // 10 minutes
-  max: 5,
+  max: 15,
   standardHeaders: true,
   legacyHeaders: false,
-  message: rateLimitMessage(10, 5),
+  message: rateLimitMessage(10, 15),
   // Custom handler for a cleaner JSON error response
   handler: (req, res, next, options) => {
     console.warn(`[RATE LIMIT] IP ${req.ip} hit AI limit at ${new Date().toISOString()}`);

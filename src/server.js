@@ -70,10 +70,13 @@ app.use(cors({
       return callback(null, true); // ✅ Allowed
     }
 
-    // Allow Vercel production and all branch preview deployments (*.vercel.app)
+    // Allow Vercel production and AptiAnimate branch preview deployments only
     try {
       const url = new URL(origin);
-      if (url.hostname === 'aptianimate.vercel.app' || url.hostname.endsWith('.vercel.app')) {
+      if (
+        url.hostname === 'aptianimate.vercel.app' ||
+        (url.hostname.startsWith('aptianimate-') && url.hostname.endsWith('.vercel.app'))
+      ) {
         return callback(null, true);
       }
     } catch {
@@ -132,7 +135,7 @@ app.use((err, req, res, next) => {
 
   // Handle payload too large
   if (err.status === 413) {
-    return res.status(413).json({ success: false, error: 'Request body is too large. Max size is 10kb.' });
+    return res.status(413).json({ success: false, error: 'Request body is too large. Max size is 1mb.' });
   }
 
   console.error('[UNHANDLED ERROR]', err);

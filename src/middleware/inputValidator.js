@@ -9,6 +9,7 @@
 // ─────────────────────────────────────────────────────────────────
 
 const MAX_LENGTH = 1000; // characters
+const MAX_RESUME_LENGTH = 25000; // characters
 
 // Suspicious patterns that could indicate prompt injection attempts
 const INJECTION_PATTERNS = [
@@ -22,27 +23,26 @@ const INJECTION_PATTERNS = [
 ];
 
 function validateInput(req, res, next) {
-  const { question } = req.body;
+  const { question, image } = req.body;
+  const hasImage = typeof image === 'string' && /^data:image\/[a-zA-Z0-9+.-]+;base64,/.test(image);
 
-  // ── Check 1: Field presence ──────────────────────────────────
-  if (!question) {
+  // ── Check 1: Field presence (allow image-only requests) ───────
+  if (!question && !hasImage) {
     return res.status(400).json({
       success: false,
-      error: 'Missing required field: "question".'
+      error: 'Missing required field: "question" or valid "image".'
     });
   }
 
-  // ── Check 2: Type check ──────────────────────────────────────
-  if (typeof question !== 'string') {
+  if (question !== undefined && typeof question !== 'string') {
     return res.status(400).json({
       success: false,
       error: '"question" must be a string.'
     });
   }
 
-  // ── Check 3: Not empty after trimming ────────────────────────
-  const trimmed = question.trim();
-  if (trimmed.length === 0) {
+  const trimmed = typeof question === 'string' ? question.trim() : '';
+  if (trimmed.length === 0 && !hasImage) {
     return res.status(400).json({
       success: false,
       error: '"question" cannot be empty.'
@@ -58,7 +58,7 @@ function validateInput(req, res, next) {
   }
 
   // ── Check 5: Prompt injection detection ──────────────────────
-  const hasInjection = INJECTION_PATTERNS.some(pattern => pattern.test(trimmed));
+  const hasInjection = trimmed && INJECTION_PATTERNS.some(pattern => pattern.test(trimmed));
   if (hasInjection) {
     console.warn(`[SECURITY] Possible prompt injection attempt from IP: ${req.ip}`);
     return res.status(400).json({
@@ -72,4 +72,21 @@ function validateInput(req, res, next) {
   next();
 }
 
-module.exports = { validateInput };
+function validateResumeInput(req, res, next) {
+  const { text } = req.body;
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    return res.status(400).json({
+      success: false,
+      error: 'Missing required field: "text" (extracted resume content).'
+    });
+  }
+  if (text.length > MAX_RESUME_LENGTH) {
+    return res.status(400).json({
+      success: false,
+      error: `Resume text is too long. Maximum allowed length is ${MAX_RESUME_LENGTH} characters.`
+    });
+  }
+  next();
+}
+
+module.exports = { validateInput, validateResumeInput };
