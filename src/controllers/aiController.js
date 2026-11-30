@@ -6,15 +6,16 @@
 
 const { GoogleGenAI } = require('@google/genai');
 
-// Fast, non-deprecated model pipeline with per-model timeouts so a stalled model
-// never blocks the user for minutes.
-// Live benchmarked order: flash-lite models respond in ~1-3s, while 3.8/3.6-flash
-// frequently stall on free tier, so put flash-lite first for instant responses.
+// Fast, verified model pipeline with 8.5s per-model failover timeouts.
+// Order:
+// 1. gemini-3.5-flash-lite: Fastest primary (~4.4s average generation time)
+// 2. gemini-flash-lite-latest: High-speed stable fallback
+// 3. gemini-3-flash-preview: Resilient safety-net fallback during lite peak-demand spikes
+// Stalling models (3.8-flash, 3.6-flash, 3.1-flash-lite) removed to eliminate 25s hangs.
 const MODEL_PIPELINE = [
-  { model: 'gemini-3.5-flash-lite', timeoutMs: 12000 },
-  { model: 'gemini-3.1-flash-lite', timeoutMs: 12000 },
-  { model: 'gemini-3.8-flash', timeoutMs: 10000, thinkingLevel: 'low' },
-  { model: 'gemini-3.6-flash', timeoutMs: 10000, thinkingLevel: 'low' },
+  { model: 'gemini-3.5-flash-lite', timeoutMs: 8500 },
+  { model: 'gemini-flash-lite-latest', timeoutMs: 8500 },
+  { model: 'gemini-3-flash-preview', timeoutMs: 14000 },
 ];
 
 /**
