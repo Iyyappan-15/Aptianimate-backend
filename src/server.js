@@ -104,6 +104,18 @@ app.use(requestLogger);
 //  ROUTES
 // ────────────────────────────────────────────────────────────────
 
+// Server-level timeout: 55 seconds max per request.
+// Render's free tier has a ~60s hard limit on HTTP responses.
+// By replying before that we avoid a silent 502/504 with no body.
+app.use((req, res, next) => {
+  res.setTimeout(55000, () => {
+    if (!res.headersSent) {
+      res.status(504).json({ success: false, error: 'The request timed out on the server. Please try again.' });
+    }
+  });
+  next();
+});
+
 // Health check — used by Render to verify the server is alive
 app.get('/health', (req, res) => {
   res.status(200).json({
