@@ -3,9 +3,9 @@
 //  AI route definitions.
 //
 //  POST /api/generate
+//    → aiLimiter middleware       (15 req / 10 min per IP)
 //    → validateInput middleware   (checks length, injection, type)
-//    → aiLimiter middleware       (5 req / 10 min per IP)
-//    → generateExplanation        (calls Groq, returns JSON)
+//    → generateExplanation        (calls Gemini, returns JSON)
 // ─────────────────────────────────────────────────────────────────
 
 const express = require('express');
