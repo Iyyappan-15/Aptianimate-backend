@@ -5,6 +5,8 @@
 // ─────────────────────────────────────────────────────────────────
 
 const { GoogleGenAI } = require('@google/genai');
+const { guidance: tabletopGuidance } = require('./tabletopLessons');
+const { readScenario, buildVisualLesson } = require('./visualLessons');
 
 // Fast, verified model pipeline with 8.5s per-model failover timeouts.
 // Order:
@@ -131,7 +133,7 @@ THE 7 VISUAL ENGINES — USE EXACTLY THESE NAMES
    Note: Use a standard Cartesian grid where North is +y, South is -y, East is +x, West is -x. Always include the Start point at 0,0.
 
 ==================================================
-STEP FLOW — ALWAYS follow this pattern for 7 steps
+STEP FLOW — use this full pattern for complex seven-step solutions
 ==================================================
 Step 1: Visualize the COMPLETE problem setup (Primary engine — show ALL entities at once)
 Step 2: Highlight the first key relationship (Primary engine — keep ALL entities, highlight relevant ones)
@@ -413,9 +415,9 @@ RULES:
 2. render_data must ALWAYS be filled with actual data from the question.
 3. Use colors from question numbers: pick real values for bar heights, nodes, etc.
 4. Return ONLY raw JSON. No markdown. No code fences. No extra text outside JSON.
-5. Generate exactly 7 steps following the STEP FLOW above.
+5. Choose three steps for a single operation, five for a typical deduction, or seven for linked clues. For shorter flows combine the middle stages and finish by checking the result. Keep object identities, positions, colors and scale stable between steps, highlighting the change described in each explanation.
 6. If no options given, generate A/B/C/D options. You MUST randomly assign the correct answer to A, B, C, or D (do NOT always use A). Ensure the "answer" field exactly matches the letter of the correct option.
-7. BLOOD RELATIONS ONLY: All 7 steps MUST use node_engine (except Step 5 which can use formula_engine, and Step 6 which MUST use bar_engine). EVERY step's nodes array MUST contain ALL persons from the question — never omit anyone.
+7. BLOOD RELATIONS ONLY: All relationship steps MUST use node_engine (except Step 5 which can use formula_engine, and Step 6 which MUST use bar_engine). EVERY step's nodes array MUST contain ALL persons from the question — never omit anyone.
 8. DIRECTION SENSE ONLY: If question mentions North, South, East, West, Left, Right, etc. YOU MUST use direction_engine as the primary engine (Steps 1, 2, 4, 7). All path movements MUST use an absolute (X, Y) grid coordinate system where North=+Y, South=-Y, East=+X, West=-X.
 9. FORMULA ENGINE ONLY: Every visual of type 'formula_engine' MUST start with a variable or operand block (like a variable/number, e.g. color:"a", symbol:"Math"). It MUST NEVER start with an operator (such as "+", "-", "=", "×", "÷"). If adding or subtracting two values, show both: e.g. [Math] [+] [Science] [=] [150%], NEVER start with the operator like [+] [Science] [=] [150%].`;
 // ── Blood Relations: guarantee ALL persons appear in every node_engine step ──
@@ -525,6 +527,8 @@ function enforceAllPersonsInNodes(parsedResult, question) {
 async function generateExplanation(req, res) {
   const question = req.sanitizedQuestion || '';
   const imageBase64 = req.body.image || null; // optional — set for vision requests
+  const worked = !imageBase64 && buildVisualLesson(readScenario(question), question);
+  if (worked) return res.json({ success: true, data: worked });
   const apiKey = process.env.GEMINI_API_KEY;
 
   if (!apiKey) {
@@ -565,7 +569,42 @@ async function generateExplanation(req, res) {
     const response = await callGeminiWithFallback({
       apiKey,
       contentsBuilder: buildContents,
-      systemInstruction: SYSTEM_PROMPT,
+      systemInstruction: SYSTEM_PROMPT + `
+For every aptitude topic, depict the actual situation using supported engines and the real quantities, units and labels in the question. In each step preserve the positions and scale of the previous scene and animate the specific action (turn, fill, move, partition, select, compare). Introduce a formula when it explains what the learner sees. For abstract problems use the appropriate diagram. Where a listed worked_scene describes every constraint and target, include it for paraphrases as well as literal matches. Otherwise show the complete reasoning with the ordinary engines.
+Additional supported tabletop lessons:
+${tabletopGuidance}
+For these exact problem structures also include an optional top-level "worked_scene" using only givens.
+1. A known amount undergoing 1–3 successive changes: {"kind":"percentage","initial":100,"currency":"₹","rates":[20,-20],"target":"final"}.
+Use target "change" for net percentage change; format the correct option like "4% decrease", "No change", or "₹96" for final amount.
+2. An initially empty tank with one constant inlet and one constant outlet open continuously, asking time to fill:
+{"kind":"tank","fillHours":4,"drainHours":6}. Format correct option like "12 hours" or "Never fills".
+3. Two explicit parent-child clues asking how the oldest is related to the youngest:
+{"kind":"family","people":["A","B","C"],"roles":["mother","parent"]}. Each role describes the named parent of the next person.
+Use "parent" for unknown gender. Answer "Grandmother", "Grandfather", or "Grandparent".
+4. For a part of a whole between 0% and 100%, use a hundred-square grid: {"kind":"share","whole":240,"percent":25,"target":"part"} or {"kind":"share","whole":80,"part":20,"target":"percent"}. The first asks for an amount; the second asks what percentage the given part represents. Format the answer as a number or percentage respectively.
+For one parent-child clue use two people and one role. For an empty tank with a single inlet asking for percentage full after a given time use {"kind":"tank","target":"level","fillHours":4,"hours":1} and format the answer as a percentage.
+Phase 3 optional worked_scene structures. Use only if the target, units and givens match; provide ordinary animation_script too.
+- {"kind":"clock","hour":3,"minute":30} asks smaller angle, answer like "75°".
+- {"kind":"calendar","date":"2024-02-28","days":2} asks Gregorian weekday for a given date (days=0) or after signed elapsed days, negative for before.
+Phase 5 optional worked_scene structures (provide the ordinary animation_script too). Use only for these precise targets. Use three steps for a simple single operation, five for a typical deduction, or seven for a multi-clue solution. Each step should identify what changed and why it follows.
+- series: {kind:"series",terms:[2,6,12,20]} for the next term with constant first or second differences.
+- code: {kind:"code",word:"CAT",offset:1} for a uniform signed alphabet shift applied to the uppercase input word.
+- rank: {kind:"rank",total:20,left:7} to find the right rank from a left rank.
+- grid: {kind:"grid",people:[A,B,C],items:[X,Y,Z]} only for exactly three distinct one-to-one matches, with A having X, B not having Y, asking what C has. Use actual names and items.
+- mirror: {kind:"mirror",direction:"left",axis:"vertical"} for a cardinal arrow reflected across a vertical or horizontal axis.
+- figure: {kind:"figure",sequence:["up","right","down"]} for the next cardinal arrow in a repeated quarter or half turn.
+- cube: {kind:"cube",face:2} only when asked for the opposite face on a standard die.
+Additional worked_scene structures, only when all givens and the requested target match:
+- First share of a total split a:b: {"kind":"ratio","total":80,"a":3,"b":5}.
+- Signed displacement from a coordinate, asking endpoint: {"kind":"line","start":-3,"delta":5}.
+- Final amount after whole years of simple or annually compounded growth: {"kind":"growth","principal":1000,"rate":10,"years":3,"mode":"compound"}; use mode "simple" for simple interest.
+- Solve factor*x + offset = right: {"kind":"balance","factor":2,"offset":3,"right":11}.
+- Constant combined completion time from individual times in days: {"kind":"work","daysA":6,"daysB":3}; answer like "2 days".
+- Combine volumes asking final strength: {"kind":"mixture","mode":"mix","volume":4,"rate":25,"otherVolume":6,"otherRate":50}. Use mode "replace" for one withdrawal followed by equal-volume replacement, where otherVolume is withdrawn from volume, and otherRate is the strength of the replacement liquid. Use liters, answer like "40%".
+- Proportions of two liquids to obtain a target concentration: {"kind":"mixture","mode":"alligation","rate":20,"otherRate":50,"target":30}, weaker first, answer like "2:1".
+- Arithmetic mean of equally weighted nonnegative amounts: {"kind":"average","values":[10,20,30]}. For combined group averages include their sizes in "weights", in matching order.
+For numerical targets use numerical option text without prose or unit prefixes when the question already states the unit. Always include the ordinary solution.
+Use comparison bars for increases, discounts, and successive changes. Omit worked_scene for other structures, missing givens, additional constraints or different targets. Always provide the regular animation_script as fallback. Across topics use three concise steps for simple operations, five for typical deductions, and seven for multi-clue problems.`,
       temperature: 0.3,
       logPrefix: 'GEMINI',
     });
@@ -624,9 +663,16 @@ async function generateExplanation(req, res) {
 
     // Ensure correct_answer is set
     parsedResult.correct_answer = parsedResult.answer;
+    // Reserved for validated, application-calculated scenes.
+    for (const step of parsedResult.animation_script) {
+      if (step?.visual_engine === 'worked_scene' || step?.visual_type === 'worked_scene') {
+        step.visual_engine = 'default';
+      }
+    }
 
     // ── Post-process: guarantee all Blood Relations persons appear in every step ──
     parsedResult = enforceAllPersonsInNodes(parsedResult, question);
+    parsedResult = buildVisualLesson(parsedResult.worked_scene, parsedResult.question_text, parsedResult) || parsedResult;
 
     console.log(`[GEMINI] ✅ Success | Topic: ${parsedResult.topic} | Answer: ${parsedResult.answer} | Steps: ${parsedResult.animation_script.length} | Visual: ${parsedResult.visualType}`);
 
