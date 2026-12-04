@@ -87,7 +87,7 @@ app.use(cors({
     return callback(new Error(`CORS: Origin "${origin}" is not allowed.`), false);
   },
   methods: ['POST', 'GET', 'OPTIONS'],   // Only the methods we use
-  allowedHeaders: ['Content-Type'],      // Only the headers we need
+  allowedHeaders: ['Content-Type', 'Authorization'],      // Only the headers we need
   credentials: false                     // No cookies/sessions needed
 }));
 
@@ -95,7 +95,14 @@ app.use(cors({
 app.use(express.json({ limit: '1mb' }));
 
 // 4. Global rate limiter — broad protection for all routes
-app.use(globalLimiter);
+const pollLimiter = require('express-rate-limit')({windowMs:60000,max:300,standardHeaders:true,legacyHeaders:false,message:{error:'Please retry grading status shortly.'}});
+app.use((req,res,next) => {
+  if (process.env.CODING_PROVIDER === 'onlinecompiler' && req.path.startsWith('/api/coding/') && req.headers.authorization) {
+    if (req.path === '/api/coding/read') return pollLimiter(req,res,next);
+    return next();
+  }
+  return globalLimiter(req,res,next);
+});
 
 // 5. Request logger — log all incoming traffic
 app.use(requestLogger);
@@ -126,6 +133,8 @@ app.get('/health', (req, res) => {
 });
 
 // AI routes — all under /api
+if (process.env.CODING_PROVIDER === 'onlinecompiler') app.use('/api/coding', require('./routes/hostedCoding').router);
+else if (process.env.NODE_ENV !== 'production') app.use('/api/coding', require('./routes/coding'));
 app.use('/api', aiRoutes);
 
 // ── 404 handler ────────────────────────────────────────────────
