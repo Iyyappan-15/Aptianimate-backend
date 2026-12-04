@@ -10,6 +10,7 @@
 
 const express = require('express');
 const router = express.Router();
+router.use('/meetings', require('./meetings'));
 
 const { generateExplanation, analyzeResume } = require('../controllers/aiController');
 const { validateInput, validateResumeInput } = require('../middleware/inputValidator');
